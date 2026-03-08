@@ -1,0 +1,12 @@
+# Nuke
+*.autosave
+*.nk~
+*.tmp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/

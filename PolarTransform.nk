@@ -1,0 +1,119 @@
+set cut_paste_input [stack 0]
+version 17.0 v1.426035b
+push $cut_paste_input
+Group {
+ name PolarTransform_01
+ tile_color 0xb20000
+ label "Polar Transform\n\[value mode]"
+ selected true
+ xpos 14492
+ ypos -2041
+ addUserKnob {20 User l "Polar Transform"}
+ addUserKnob {26 title_lbl l "" +STARTLINE T "<font size='6' color='#f0f0f0'><b>PolarTransform</b></font><br><font size='2' color='#888888'>High-Fidelity Coordinate Mapper</font>"}
+ addUserKnob {26 spacer1 l "" +STARTLINE T " "}
+ addUserKnob {4 mode l <b>Operation</b> M {"Rect To Polar (Unwrap)" "Polar To Rect (Restore)" ""}}
+ addUserKnob {26 spacer2 l "" +STARTLINE T " "}
+ addUserKnob {26 eqn_title l "" +STARTLINE T "<font size='2' color='#888888'><b>Mathematical Models</b></font>"}
+ addUserKnob {26 eqn_disp l "" +STARTLINE T "<font size='3' color='#aaaaaa'>Unwrap: x = r &middot; cos(&theta;) &nbsp;|&nbsp; y = r &middot; sin(&theta;)<br>Restore: r = &radic;(x&sup2; + y&sup2;) &nbsp;|&nbsp; &theta; = atan2(y, x)</font>"}
+ addUserKnob {26 spacer3 l "" +STARTLINE T " "}
+ addUserKnob {6 seam_fix l "Fix Seam (Add Padding)" +STARTLINE}
+ seam_fix true
+ addUserKnob {3 pad_amount l "Padding (px)" -STARTLINE}
+ pad_amount 200
+ addUserKnob {6 use_gpu l "Use GPU" +STARTLINE}
+ use_gpu true
+ addUserKnob {26 ""}
+ addUserKnob {4 filter l Filtering M {Nearest Bilinear Bicubic Lanczos4 ""}}
+ filter Lanczos4
+ addUserKnob {26 spacer4 l "" +STARTLINE T " "}
+ addUserKnob {20 group_tech l "Technical Abstract" n 1}
+ addUserKnob {26 tech_header l "" +STARTLINE T "<font size='4'><b>Coordinate System Dynamics</b></font>"}
+ addUserKnob {26 tech_body l "" +STARTLINE T "This operator implements a bijective mapping between the<br>Cartesian plane (Euclidean Space) and the Polar domain.<br><br>Topologically, this transformation unrolls concentric rings<br>into parallel Cartesian scanlines. This effectively<br>linearizes rotational symmetry, allowing standard linear<br>convolution operators (such as Box Blurs or Transforms)<br>to function as radial or angular modifiers without<br>computationally expensive per-pixel rotation matrices."}
+ addUserKnob {26 spacer8 l "" +STARTLINE T " "}
+ addUserKnob {26 sampling_header l "" +STARTLINE T "<font size='4'><b>Sampling & Reconstruction</b></font>"}
+ addUserKnob {26 sampling_body l "" +STARTLINE T "The transformation implies a non-uniform sampling density,<br>approaching a singularity at the pole (center) where<br>spatial frequency tends toward infinity. <br><br>To preserve spectral fidelity and minimize aliasing (moire)<br>near the Nyquist limit, a <b>Lanczos-windowed Sinc filter</b><br>(a=4) is recommended for high-order signal reconstruction,<br>despite the increased computational cost (64 taps/pixel)."}
+ addUserKnob {20 end_group n -1}
+ addUserKnob {26 ""}
+ addUserKnob {26 credit l "" +STARTLINE T "<font color='#666'>Created by MartyB | v0.1</font>"}
+ addUserKnob {12 center +INVISIBLE}
+ center {{width/2} {height/2}}
+ addUserKnob {7 maxRadius l "Max Radius" +INVISIBLE}
+ maxRadius {{sqrt(pow(width/2,2)+pow(height/2,2))}}
+ addUserKnob {14 output_res l "Output Resolution" +INVISIBLE R 0 0}
+ output_res {{width} {height}}
+}
+ Input {
+  inputs 0
+  name Input1
+  xpos 600
+  ypos -400
+ }
+ Dot {
+  name Dot1
+  xpos 634
+  ypos -300
+ }
+set N1321e880 [stack 0]
+ BlinkScript {
+  recompileCount 5
+  ProgramGroup 1
+  KernelDescription "3 \"PolarToRect\" iterate pixelWise c73fc196cf79b536a78aef74888f9c3d333e59a6ad503e303a8f6532994d927c 2 \"src\" Read Random \"dst\" Write Point 4 \"center\" Float 2 AAAAAAAAAAA= \"maxRadius\" Float 1 AAAAAA== \"srcFormat\" Int 2 AAAAAAAAAAA= \"filter\" Int 1 AAAAAA== 4 \"center\" 2 1 Default \"maxRadius\" 1 1 Default \"srcFormat\" 2 1 Default \"filter\" 1 1 Default 0"
+  kernelSource "kernel PolarToRect : ImageComputationKernel<ePixelWise>\n\{\n  Image<eRead, eAccessRandom, eEdgeClamped> src; // The Polar Map\n  Image<eWrite> dst;                             // The Restored Plate\n\n  param:\n    float2 center;     \n    float maxRadius;   \n    int2 srcFormat;    // Resolution of the INPUT Polar map\n    int filter;        // 0=Nearest, 1=Bilinear, 2=Bicubic, 3=Lanczos4\n\n  // --- MATH HELPERS ---\n  float sinc(float x, float kPI) \{\n    if (fabs(x) < 0.0001f) return 1.0f;\n    float px = kPI * x;\n    return sin(px) / px;\n  \}\n\n  float lanczos(float x, float a, float kPI) \{\n    if (fabs(x) >= a) return 0.0f;\n    return sinc(x, kPI) * sinc(x / a, kPI);\n  \}\n\n  float cubic(float t, float a) \{\n    float t_abs = fabs(t);\n    float t2 = t_abs * t_abs;\n    float t3 = t2 * t_abs;\n    if (t_abs <= 1.0f) return (a + 2.0f) * t3 - (a + 3.0f) * t2 + 1.0f;\n    else if (t_abs < 2.0f) return a * t3 - 5.0f * a * t2 + 8.0f * a * t_abs - 4.0f * a;\n    else return 0.0f;\n  \}\n\n  void process(int2 pos) \{\n    // 1. DEFINE PI INSIDE PROCESS\n    float kPI = 3.14159265f;\n    \n    float2 p = float2(pos.x, pos.y);\n\n    // 2. INVERSE MAPPING (Rect -> Polar)\n    float dx = p.x - center.x;\n    float dy = p.y - center.y;\n    \n    // Cartesian -> Polar\n    float dist = sqrt(dx*dx + dy*dy);\n    float angle = atan2(dy, dx); \n\n    // Map Angle/Dist -> UV\n    float u = (angle + kPI) / (2.0f * kPI);\n    float srcX = u * float(srcFormat.x);\n\n    float v = dist / maxRadius;\n    float srcY = v * float(srcFormat.y);\n\n    // 3. FILTERING\n    if (filter == 0) \{\n      // Nearest\n      dst() = src(int(round(srcX)), int(round(srcY)));\n    \} \n    else if (filter == 1) \{\n      // Bilinear\n      dst() = src(srcX, srcY);\n    \} \n    else if (filter == 2) \{\n      // Bicubic (Catmull-Rom)\n      float a = -0.5f;\n      float fx = floor(srcX); float fy = floor(srcY);\n      int ix = int(fx); int iy = int(fy);\n      float tx = srcX - fx; float ty = srcY - fy;\n\n      float4 wX, wY;\n      wX.x = cubic(tx+1.0f,a); wX.y = cubic(tx,a); wX.z = cubic(tx-1.0f,a); wX.w = cubic(tx-2.0f,a);\n      wY.x = cubic(ty+1.0f,a); wY.y = cubic(ty,a); wY.z = cubic(ty-1.0f,a); wY.w = cubic(ty-2.0f,a);\n\n      float4 c0 = src(ix-1,iy-1)*wX.x + src(ix,iy-1)*wX.y + src(ix+1,iy-1)*wX.z + src(ix+2,iy-1)*wX.w;\n      float4 c1 = src(ix-1,iy  )*wX.x + src(ix,iy  )*wX.y + src(ix+1,iy  )*wX.z + src(ix+2,iy  )*wX.w;\n      float4 c2 = src(ix-1,iy+1)*wX.x + src(ix,iy+1)*wX.y + src(ix+1,iy+1)*wX.z + src(ix+2,iy+1)*wX.w;\n      float4 c3 = src(ix-1,iy+2)*wX.x + src(ix,iy+2)*wX.y + src(ix+1,iy+2)*wX.z + src(ix+2,iy+2)*wX.w;\n      \n      dst() = c0*wY.x + c1*wY.y + c2*wY.z + c3*wY.w;\n    \} \n    else \{\n      // Lanczos4\n      float a = 4.0f;\n      float fx = floor(srcX); float fy = floor(srcY);\n      int ix = int(fx); int iy = int(fy);\n      float tx = srcX - fx; float ty = srcY - fy;\n\n      float4 sum = 0.0f;\n      float totalWeight = 0.0f;\n\n      for (int j = -3; j <= 4; j++) \{\n        float wy = lanczos(float(j) - ty, a, kPI);\n        for (int i = -3; i <= 4; i++) \{\n          float wx = lanczos(float(i) - tx, a, kPI);\n          \n          float weight = wx * wy;\n          sum += src(ix + i, iy + j) * weight;\n          totalWeight += weight;\n        \}\n      \}\n      \n      if (totalWeight > 0.0f) dst() = sum / totalWeight;\n      else dst() = src(srcX, srcY);\n    \}\n  \}\n\};"
+  useGPUIfAvailable {{parent.use_gpu}}
+  rebuild ""
+  PolarToRect_center {{parent.center.x} {parent.center.y}}
+  PolarToRect_maxRadius {{parent.maxRadius}}
+  PolarToRect_srcFormat {{input.width} {input.height}}
+  PolarToRect_filter {{parent.filter}}
+  rebuild_finalise ""
+  name BlinkScript_PolarToRect
+  xpos 750
+  ypos -150
+ }
+push $N1321e880
+ BlinkScript {
+  recompileCount 5
+  ProgramGroup 1
+  KernelDescription "3 \"RectToPolar\" iterate pixelWise ce89914b71670e7cecd23cfd9d4a04c327e8aeb162d3ded74f3c5e56dd42945d 2 \"src\" Read Random \"dst\" Write Point 4 \"center\" Float 2 AAAAAAAAAAA= \"maxRadius\" Float 1 AAAAAA== \"dstFormat\" Int 2 AAAAAAAAAAA= \"filter\" Int 1 AAAAAA== 4 \"center\" 2 1 Default \"maxRadius\" 1 1 Default \"dstFormat\" 2 1 Default \"filter\" 1 1 Default 0"
+  kernelSource "kernel RectToPolar : ImageComputationKernel<ePixelWise>\n\{\n  Image<eRead, eAccessRandom, eEdgeClamped> src; \n  Image<eWrite> dst;                             \n\n  param:\n    float2 center;     \n    float maxRadius;   \n    int2 dstFormat;\n    int filter;        // 0=Nearest, 1=Bilinear, 2=Bicubic, 3=Lanczos4\n\n  // --- MATH HELPERS ---\n  // We pass PI as an argument to ensure it exists\n  float sinc(float x, float kPI) \{\n    if (fabs(x) < 0.0001f) return 1.0f;\n    float px = kPI * x;\n    return sin(px) / px;\n  \}\n\n  float lanczos(float x, float a, float kPI) \{\n    if (fabs(x) >= a) return 0.0f;\n    return sinc(x, kPI) * sinc(x / a, kPI);\n  \}\n\n  float cubic(float t, float a) \{\n    float t_abs = fabs(t);\n    float t2 = t_abs * t_abs;\n    float t3 = t2 * t_abs;\n    if (t_abs <= 1.0f) return (a + 2.0f) * t3 - (a + 3.0f) * t2 + 1.0f;\n    else if (t_abs < 2.0f) return a * t3 - 5.0f * a * t2 + 8.0f * a * t_abs - 4.0f * a;\n    else return 0.0f;\n  \}\n\n  void process(int2 pos) \{\n    // 1. DEFINE PI HERE (Safe)\n    float kPI = 3.14159265f;\n    \n    float2 p = float2(pos.x, pos.y);\n\n    // 2. Map Output(Polar) to Input(Rect)\n    float u = p.x / float(dstFormat.x);\n    float v = p.y / float(dstFormat.y);\n    \n    float angle = u * 2.0f * kPI - kPI;\n    float radius = v * maxRadius;\n\n    float srcX = center.x + radius * cos(angle);\n    float srcY = center.y + radius * sin(angle);\n\n    // 3. Filtering\n    if (filter == 0) \{\n      // Nearest\n      dst() = src(int(round(srcX)), int(round(srcY)));\n    \} \n    else if (filter == 1) \{\n      // Bilinear\n      dst() = src(srcX, srcY);\n    \} \n    else if (filter == 2) \{\n      // Bicubic (Catmull-Rom)\n      float a = -0.5f;\n      float fx = floor(srcX); float fy = floor(srcY);\n      int ix = int(fx); int iy = int(fy);\n      float tx = srcX - fx; float ty = srcY - fy;\n\n      float4 wX, wY;\n      wX.x = cubic(tx+1.0f,a); wX.y = cubic(tx,a); wX.z = cubic(tx-1.0f,a); wX.w = cubic(tx-2.0f,a);\n      wY.x = cubic(ty+1.0f,a); wY.y = cubic(ty,a); wY.z = cubic(ty-1.0f,a); wY.w = cubic(ty-2.0f,a);\n\n      // Manual Convolve\n      float4 c0 = src(ix-1,iy-1)*wX.x + src(ix,iy-1)*wX.y + src(ix+1,iy-1)*wX.z + src(ix+2,iy-1)*wX.w;\n      float4 c1 = src(ix-1,iy  )*wX.x + src(ix,iy  )*wX.y + src(ix+1,iy  )*wX.z + src(ix+2,iy  )*wX.w;\n      float4 c2 = src(ix-1,iy+1)*wX.x + src(ix,iy+1)*wX.y + src(ix+1,iy+1)*wX.z + src(ix+2,iy+1)*wX.w;\n      float4 c3 = src(ix-1,iy+2)*wX.x + src(ix,iy+2)*wX.y + src(ix+1,iy+2)*wX.z + src(ix+2,iy+2)*wX.w;\n      \n      dst() = c0*wY.x + c1*wY.y + c2*wY.z + c3*wY.w;\n    \} \n    else \{\n      // Lanczos4\n      float a = 4.0f;\n      float fx = floor(srcX); float fy = floor(srcY);\n      int ix = int(fx); int iy = int(fy);\n      float tx = srcX - fx; float ty = srcY - fy;\n\n      float4 sum = 0.0f;\n      float totalWeight = 0.0f;\n\n      for (int j = -3; j <= 4; j++) \{\n        float wy = lanczos(float(j) - ty, a, kPI);\n        for (int i = -3; i <= 4; i++) \{\n          float wx = lanczos(float(i) - tx, a, kPI);\n          \n          float weight = wx * wy;\n          sum += src(ix + i, iy + j) * weight;\n          totalWeight += weight;\n        \}\n      \}\n      \n      if (totalWeight > 0.0f) dst() = sum / totalWeight;\n      else dst() = src(srcX, srcY);\n    \}\n  \}\n\};"
+  useGPUIfAvailable {{parent.use_gpu}}
+  rebuild ""
+  RectToPolar_center {{parent.center.x} {parent.center.y}}
+  RectToPolar_maxRadius {{parent.maxRadius}}
+  RectToPolar_dstFormat {{parent.output_res.w} {parent.output_res.h}}
+  RectToPolar_filter {{parent.filter}}
+  rebuild_finalise ""
+  name BlinkScript_RectToPolar
+  xpos 450
+  ypos -147
+ }
+ Crop {
+  box {{-parent.pad_amount} 0 {input.width+parent.pad_amount} {input.height}}
+  name Crop_Expand
+  xpos 450
+  ypos -80
+  disable {{!parent.seam_fix||parent.mode==1}}
+ }
+ Expression {
+  expr0 "r(x<0 ? x+input.width : x>=input.width ? x-input.width : x, y)"
+  expr1 "g(x<0 ? x+input.width : x>=input.width ? x-input.width : x, y)"
+  expr2 "b(x<0 ? x+input.width : x>=input.width ? x-input.width : x, y)"
+  expr3 "a(x<0 ? x+input.width : x>=input.width ? x-input.width : x, y)"
+  name Exp_WrapFill
+  xpos 450
+  ypos -50
+  disable {{!parent.seam_fix||parent.mode==1}}
+ }
+ Switch {
+  inputs 2
+  which {{parent.mode}}
+  name SwitchMode
+  xpos 600
+  ypos 50
+ }
+ Output {
+  name Output1
+  xpos 600
+  ypos 150
+ }
+end_group
